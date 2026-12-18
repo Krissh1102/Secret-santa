@@ -1,4 +1,4 @@
-# Secret Santa, Sorted 🎁
+# Secret Santa, Sorted 
 
 Secret Santa with exclusion rules, a private draw, and late-dropout repair that never reveals who has whom.
 

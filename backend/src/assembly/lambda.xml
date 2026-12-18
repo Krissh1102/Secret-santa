@@ -1,0 +1,21 @@
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.1.0 https://maven.apache.org/xsd/assembly-2.1.0.xsd">
+  <id>lambda</id>
+  <formats><format>zip</format></formats>
+  <includeBaseDirectory>false</includeBaseDirectory>
+  <files>
+    <!-- The repackaged Spring Boot jar, renamed to what run.sh expects. -->
+    <file>
+      <source>${project.build.directory}/${project.build.finalName}.jar</source>
+      <outputDirectory>/</outputDirectory>
+      <destName>app.jar</destName>
+    </file>
+    <!-- LF line endings and mode 755 regardless of the OS that builds it. -->
+    <file>
+      <source>run.sh</source>
+      <outputDirectory>/</outputDirectory>
+      <fileMode>0755</fileMode>
+      <lineEnding>unix</lineEnding>
+    </file>
+  </files>
+</assembly>

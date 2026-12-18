@@ -1,0 +1,145 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Secret Santa, Sorted. Cognito, API Gateway, Lambda, DynamoDB, CloudWatch.
+
+Parameters:
+  FrontendOrigin: { Type: String, Default: 'http://localhost:5173', Description: Amplify URL, no trailing slash }
+  DeployMode:
+    Type: String
+    Default: zip-java25
+    AllowedValues: [zip-java25, image-java26]
+    Description: zip-java25 uses the managed java25 runtime. image-java26 uses a container image built from backend/Dockerfile.
+  ImageUri: { Type: String, Default: '', Description: ECR image URI, only for image-java26 }
+  AdapterLayerArn: { Type: String, Default: '', Description: 'Lambda Web Adapter layer ARN for your region (zip mode). Example: arn:aws:lambda:REGION:753240598075:layer:LambdaAdapterLayerX86:30' }
+
+Conditions:
+  IsImage: !Equals [!Ref DeployMode, image-java26]
+  IsZip: !Equals [!Ref DeployMode, zip-java25]
+
+Resources:
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Schema: [{ Name: name, AttributeDataType: String, Required: true, Mutable: true }]
+      Policies:
+        PasswordPolicy: { MinimumLength: 10, RequireLowercase: true, RequireUppercase: true, RequireNumbers: true, RequireSymbols: false }
+      AccountRecoverySetting: { RecoveryMechanisms: [{ Name: verified_email, Priority: 1 }] }
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits: { AccessToken: minutes, IdToken: minutes, RefreshToken: days }
+
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    Properties:
+      TableName: !Sub ${AWS::StackName}-data
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+        - { AttributeName: gsi1pk, AttributeType: S }
+        - { AttributeName: gsi1sk, AttributeType: S }
+      KeySchema: [{ AttributeName: pk, KeyType: HASH }, { AttributeName: sk, KeyType: RANGE }]
+      GlobalSecondaryIndexes:
+        - IndexName: gsi1
+          KeySchema: [{ AttributeName: gsi1pk, KeyType: HASH }, { AttributeName: gsi1sk, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  Api:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: prod
+      Auth:
+        DefaultAuthorizer: Cognito
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          Cognito: { UserPoolArn: !GetAtt UserPool.Arn }
+      Cors:
+        AllowOrigin: !Sub "'${FrontendOrigin}'"
+        AllowHeaders: "'Authorization,Content-Type'"
+        AllowMethods: "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
+      MethodSettings:
+        - { ResourcePath: '/*', HttpMethod: '*', ThrottlingBurstLimit: 50, ThrottlingRateLimit: 25, LoggingLevel: ERROR, MetricsEnabled: true }
+      AccessLogSetting:
+        DestinationArn: !GetAtt ApiLogs.Arn
+        # No headers, query strings or bodies: nothing sensitive reaches the logs.
+        Format: '{"requestId":"$context.requestId","status":"$context.status","method":"$context.httpMethod","path":"$context.path","latency":"$context.responseLatency"}'
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { RetentionInDays: 30 }
+
+  FunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-api', RetentionInDays: 30 }
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: FunctionLogs
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-api
+      MemorySize: 1024
+      Timeout: 29
+      Architectures: [x86_64]
+      PackageType: !If [IsImage, Image, Zip]
+      ImageUri: !If [IsImage, !Ref ImageUri, !Ref 'AWS::NoValue']
+      CodeUri: !If [IsImage, !Ref 'AWS::NoValue', ../backend/target/secret-santa-backend-1.0.0-lambda.zip]
+      Runtime: !If [IsImage, !Ref 'AWS::NoValue', java25]
+      Handler: !If [IsImage, !Ref 'AWS::NoValue', run.sh]
+      Layers: !If [IsZip, [!Ref AdapterLayerArn], !Ref 'AWS::NoValue']
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref Table
+          COGNITO_REGION: !Ref AWS::Region
+          COGNITO_USER_POOL_ID: !Ref UserPool
+          COGNITO_CLIENT_ID: !Ref UserPoolClient
+          CORS_ORIGIN: !Ref FrontendOrigin
+          AWS_LWA_PORT: '8080'
+          AWS_LWA_READINESS_CHECK_PATH: /health
+          AWS_LAMBDA_EXEC_WRAPPER: !If [IsZip, /opt/bootstrap, !Ref 'AWS::NoValue']
+          RUST_LOG: error
+      Policies:
+        # Least privilege: only this table and its index, only the calls the code makes.
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:TransactWriteItems, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
+              Resource: [!GetAtt Table.Arn, !Sub '${Table.Arn}/index/gsi1']
+      Events:
+        Proxy:
+          Type: Api
+          Properties: { RestApiId: !Ref Api, Path: '/{proxy+}', Method: ANY }
+
+  ErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Lambda errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref ApiFunction }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  ApiUrl: { Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com/prod' }
+  UserPoolId: { Value: !Ref UserPool }
+  UserPoolClientId: { Value: !Ref UserPoolClient }
+  TableName: { Value: !Ref Table }

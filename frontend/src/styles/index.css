@@ -1,0 +1,22 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body { @apply bg-cream font-body text-ink antialiased; background-image: radial-gradient(#14141422 1.5px, transparent 1.5px); background-size: 22px 22px; }
+  h1, h2, h3, h4 { @apply font-display font-bold tracking-tight; }
+  :focus-visible { outline: 3px solid #5B8DEF; outline-offset: 3px; }
+}
+@layer components {
+  .card { @apply rounded-2xl border-3 border-ink bg-white shadow-hard6 p-5 sm:p-6; }
+  .label { @apply font-mono text-xs font-bold uppercase tracking-wider text-muted; }
+  .field { @apply w-full rounded-xl border-3 border-ink bg-white px-3 py-2.5 font-body shadow-hard4 focus:translate-x-[2px] focus:translate-y-[2px] focus:shadow-none transition; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl border-3 border-ink px-5 py-3 font-display font-bold shadow-hard4 transition active:translate-x-1 active:translate-y-1 active:shadow-none hover:-translate-y-0.5 hover:shadow-hard6 disabled:opacity-50 disabled:pointer-events-none; }
+  .badge { @apply inline-block -rotate-2 rounded-lg border-3 border-ink px-2.5 py-0.5 font-mono text-xs font-bold uppercase shadow-[3px_3px_0_#141414]; }
+  .hl { @apply relative inline-block px-2 border-3 border-ink rounded-lg -rotate-1; }
+}
+@keyframes drift { 0%,100% { transform: translateY(0) rotate(0) } 50% { transform: translateY(-14px) rotate(8deg) } }
+@keyframes fall { to { transform: translateY(110vh) translateX(30px) } }
+.drift { animation: drift 6s ease-in-out infinite; }
+.flake { position: fixed; top: -20px; animation: fall linear infinite; pointer-events: none; z-index: 0; }
+@media (prefers-reduced-motion: reduce) { .drift, .flake { animation: none !important; } .flake { display: none; } * { transition-duration: .01ms !important; } }
